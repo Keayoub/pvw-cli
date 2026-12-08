@@ -436,7 +436,8 @@ class FakeFabricClient:
         return iter(self._catalog_entries)
 
     def get_item(self, workspace_id, item_id):
-        return self._items.get((workspace_id, item_id), {})
+        item = self._items.get((workspace_id, item_id))
+        return {"id": item_id, "workspaceId": workspace_id, **item} if item is not None else {}
 
     def list_domains(self):
         return self._domains
