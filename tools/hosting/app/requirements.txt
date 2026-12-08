@@ -2,3 +2,4 @@
 azure-functions>=1.24.0
 purview-mcp-server>=1.13.1
 fastmcp>=2.0.0
+mcp>=1.17.0,<2.0.0

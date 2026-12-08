@@ -11,21 +11,24 @@ FastMCP-based server that exposes Microsoft Purview data governance operations t
 ```powershell
 # stdio (default) — from repo root, venv active
 $env:PURVIEW_ACCOUNT_NAME = "your-account"
-python tools/PurviewMCPServer/server.py
+cd tools/mcp
+python -m purview_mcp_server.server
 ```
 
 ```powershell
 # Streamable-HTTP
 $env:PURVIEW_MCP_TRANSPORT = "streamable-http"
 $env:PURVIEW_MCP_PORT      = "8000"
-python tools/PurviewMCPServer/server.py
+cd tools/mcp
+python -m purview_mcp_server.server
 # endpoint: http://127.0.0.1:8000/mcp
 ```
 
 ```powershell
 # Azure Functions (func host)
-cd tools/hosting/app && func start --port 7073
-# endpoint: http://localhost:7073/api/mcp
+cd tools/hosting/app
+func start --port 7079
+# endpoint: http://localhost:7079/api/mcp
 ```
 
 ---
@@ -47,12 +50,12 @@ cd tools/hosting/app && func start --port 7073
   "servers": {
     "purview-mcp-server-stdio": {
       "command": "./.venv/Scripts/python",
-      "args": ["tools/PurviewMCPServer/server.py"],
+      "args": ["-m", "purview_mcp_server.server"],
       "env": { "PURVIEW_ACCOUNT_NAME": "your-account" }
     },
     "purview-mcp-server-http": {
       "type": "http",
-      "url": "http://localhost:7073/api/mcp"
+      "url": "http://localhost:7079/api/mcp"
     }
   }
 }

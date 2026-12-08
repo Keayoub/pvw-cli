@@ -1,0 +1,91 @@
+{
+  "demo": true,
+  "plan": {
+    "run_id": "demo-transition-assessment",
+    "generated_at": "2026-11-27T20:00:00Z",
+    "matches": [
+      {
+        "purview_asset_id": "demo-sales-asset",
+        "outcome": "matched_by_mapping",
+        "workspace_id": "demo-workspace",
+        "item_id": "demo-sales-lakehouse",
+        "reason": "Explicit mapping to an existing demo Lakehouse.",
+        "suggestions": []
+      },
+      {
+        "purview_asset_id": "demo-legacy-asset",
+        "outcome": "unmatched",
+        "reason": "No approved Fabric destination.",
+        "suggestions": [
+          {
+            "workspace_id": "demo-workspace",
+            "item_id": "demo-candidate",
+            "display_name": "Legacy sales candidate",
+            "reason": "Name suggestion only; not an approved mapping."
+          }
+        ]
+      }
+    ],
+    "item_plans": [
+      {
+        "purview_asset_id": "demo-sales-asset",
+        "workspace_id": "demo-workspace",
+        "item_id": "demo-sales-lakehouse",
+        "decision": "ready",
+        "changes": [
+          {
+            "field": "description",
+            "current": "",
+            "desired": "Curated sales data for the synthetic demonstration."
+          }
+        ],
+        "validation_errors": [],
+        "truncated_description": false
+      }
+    ],
+    "tag_plans": [
+      {
+        "workspace_id": "demo-workspace",
+        "item_id": "demo-sales-lakehouse",
+        "decision": "ready",
+        "tags_to_apply": ["purview:term:Revenue", "purview:data_product:Sales"],
+        "tags_already_present": ["demo-existing-tag"],
+        "overflow_tags": []
+      }
+    ],
+    "domain_plans": [
+      {
+        "purview_domain_id": "demo-purview-domain",
+        "fabric_domain_name": "Demo sales",
+        "fabric_domain_id": null,
+        "action": "create_domain",
+        "workspace_assignments": [
+          {
+            "workspace_id": "demo-workspace",
+            "current_domain_id": null,
+            "desired_domain_id": "demo-purview-domain",
+            "action": "assign_workspace",
+            "conflict_reason": null
+          }
+        ]
+      }
+    ],
+    "non_portable": {
+      "domains": [{"id": "demo-purview-domain", "name": "Demo sales"}],
+      "terms": [
+        {
+          "id": "demo-revenue-term",
+          "name": "Revenue",
+          "description": "Full definition stays in Purview."
+        }
+      ],
+      "data_products": [{"id": "demo-sales-product", "name": "Sales"}],
+      "cdes": [],
+      "owners": [{"id": "demo-responsibility"}],
+      "relationships": [
+        {"id": "demo-term-assignment", "name": "Revenue term assignment"}
+      ]
+    },
+    "mapping_errors": []
+  }
+}

@@ -13,17 +13,15 @@ from purviewcli.sync.models import (
     MappingEntry,
     MappingValidationError,
     MatchOutcome,
-    SyncMapping,
-    OperationStatus,
     OperationType,
     RunCheckpoint,
+    SyncMapping,
 )
 from purviewcli.sync.state import (
     CheckpointStore,
     compute_fingerprint,
     new_run_id,
 )
-
 
 # ---------------------------------------------------------------------------
 # models.py
@@ -62,7 +60,9 @@ class TestSyncMapping:
 
     def test_missing_field_rejected(self):
         with pytest.raises(MappingValidationError):
-            SyncMapping(entries=[MappingEntry(purview_asset_id="", workspace_id="ws1", item_id="it1")])
+            SyncMapping(
+                entries=[MappingEntry(purview_asset_id="", workspace_id="ws1", item_id="it1")]
+            )
 
     def test_from_dict_round_trip(self):
         data = {
@@ -267,6 +267,90 @@ class TestCheckpointStore:
     def test_has_applied_false_when_operation_unknown(self, checkpoint_path):
         checkpoint = RunCheckpoint(run_id="run-1", created_at="t", updated_at="t", records=[])
         assert CheckpointStore.has_applied(checkpoint, "op-missing", "fp-1") is False
+
+
+def test_legacy_checkpoint_preserves_unrecognized_evidence():
+    legacy = {
+        "run_id": "legacy",
+        "created_at": "then",
+        "updated_at": "then",
+        "operator_note": {"review": "retain"},
+        "records": [
+            {
+                "operation_id": "old",
+                "operation_type": "update_item",
+                "run_id": "legacy",
+                "applied_at": "then",
+                "fingerprint": "old-sha",
+                "target": {"workspaceId": "w", "itemId": "i"},
+                "before_state": {"description": None},
+                "after_state": {"description": "after"},
+                "purview_source_id": "source",
+                "external_evidence": {"request_id": "retain"},
+            }
+        ],
+    }
+    assert RunCheckpoint.from_dict(legacy).to_dict() == legacy
+
+
+@pytest.mark.parametrize("version", [0, 2, "1", True, None])
+def test_unknown_checkpoint_schema_refused(version):
+    with pytest.raises(ValueError, match="schema_version"):
+        RunCheckpoint.from_dict({"schema_version": version})
+
+
+@pytest.mark.parametrize("source_mode", ["live", "snapshot"])
+def test_assessment_contract_roundtrip(source_mode):
+    from purviewcli.sync.models import (
+        DomainAction,
+        DomainPlan,
+        FieldChange,
+        ItemDecision,
+        ItemPlan,
+        ItemTagPlan,
+        SyncPlan,
+        TagDecision,
+        WorkspaceDomainAssignmentPlan,
+    )
+
+    plan = SyncPlan(
+        run_id=f"fixture-{source_mode}",
+        generated_at="2026-11-26",
+        matches=[AssetMatch("asset", MatchOutcome.MATCHED_BY_MAPPING, "w", "i")],
+        item_plans=[
+            ItemPlan(
+                "asset", "w", "i", ItemDecision.READY, [FieldChange("description", None, "new")]
+            )
+        ],
+        tag_plans=[ItemTagPlan("w", "i", TagDecision.READY, ["purview:term:one"])],
+        domain_plans=(
+            []
+            if source_mode == "snapshot"
+            else [
+                DomainPlan(
+                    "d",
+                    "Finance",
+                    None,
+                    DomainAction.CREATE_DOMAIN,
+                    [WorkspaceDomainAssignmentPlan("w", None, "", DomainAction.ASSIGN_WORKSPACE)],
+                )
+            ]
+        ),
+    )
+    assert SyncPlan.from_dict(plan.to_dict()).to_dict() == plan.to_dict()
+
+
+def test_checkpoint_writer_lock_blocks_other_writers_and_releases(tmp_path):
+    store = CheckpointStore(str(tmp_path / "checkpoint.json"))
+    with store.exclusive_writer():
+        with pytest.raises(ValueError, match="writer lock"):
+            with CheckpointStore(store.path).exclusive_writer():
+                pytest.fail("Concurrent writer acquired the checkpoint")
+    assert not (tmp_path / "checkpoint.json.lock").exists()
+    with pytest.raises(RuntimeError):
+        with store.exclusive_writer():
+            raise RuntimeError("Interrupted run")
+    assert not (tmp_path / "checkpoint.json.lock").exists()
 
     def test_atomic_write_leaves_no_temp_files_on_success(self, checkpoint_path):
         store = CheckpointStore(checkpoint_path)

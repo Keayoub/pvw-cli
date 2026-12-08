@@ -28,6 +28,136 @@
 Nothing is ever written back to Purview. Every command defaults to a **dry run**; only
 `--apply` performs writes, and only to Fabric.
 
+## Saved reviewed plans (recommended experimental workflow)
+
+Save the assessment's executable operations to a **new** file, review that
+artifact, then apply it without regenerating operations or reading Purview:
+
+```powershell
+pvw fabric sync assess --workspace-id <workspace-id> --plan-file .\plan.json
+pvw fabric sync apply --plan-file .\plan.json --checkpoint-file .\run.json
+# Only after approval, on non-production resources:
+pvw fabric sync apply --plan-file .\plan.json --checkpoint-file .\run.json --apply
+```
+
+For offline exports, add `--snapshot-dir` and `--decisions-file` to the
+assessment, together with an explicit `--workspace-id`. Saved-plan apply needs
+neither the snapshot nor the decisions file. Alternatively, assessment accepts
+`--all-workspaces`, which freezes only the workspaces currently visible through
+catalog search; it does not discover a broader scope during apply.
+
+The versioned artifact binds operations, dependencies, options, target
+preconditions and tenant. Its checksum detects inconsistent content, **not
+authorization**: review the artifact through your normal approval process.
+Apply rejects assessment options, another tenant, incompatible checkpoints
+and diverged preconditions. Use distinct paths for plans, checkpoints, reports
+and reviewed inputs. Existing plans are never overwritten.
+
+Dry-run performs reads but no mutations or checkpoint writes. Actual writes
+record a durable intent first, then confirm the changed fields, tag associations,
+or domain state by reading Fabric up to three times. Only confirmed observations
+are recorded as applied. On resume, all unresolved intents are inspected before
+new Fabric writes. A matching item field or association is recorded as
+`reconciled` without replay; this establishes the observed state, **not who
+caused it**. The checkpoint marks its attribution as `unproven`. A tag or domain
+creation is reconciled only if its response identity was saved and the same
+identity and name are read back; a name match alone is insufficient.
+For a reconciled record, `applied_at` is the reconciliation observation time,
+not proof of the time the original write occurred.
+
+Nonmatching, unreadable or unattributable intents stay indeterminate and block
+all new Fabric writes on resume, including independent operations. Other
+independent operations may already have completed in the original run before
+it stopped. Dry-run previews reconciliation without changing the checkpoint.
+Older saved-plan records without readback evidence are checked on resume before
+they can satisfy dependencies. Protect checkpoints against unauthorized edits:
+their recorded response identities and reconciliation evidence are not signed.
+Older versions may reject checkpoints containing the new creation-response
+evidence rather than resuming them.
+
+The Fabric transport does not automatically retry POST/PATCH or other
+non-read methods after connection errors and does not follow their redirects.
+A 401 authentication response still triggers one token refresh and retry.
+Read requests retain transient-error retries and honor `Retry-After`.
+
+Exit codes for saved-plan apply are `0` for success or
+simulation, `1` for failure, `2` for conflict/usage error and `3` for an
+indeterminate write outcome.
+
+**Current limitations:** readback retries are bounded by attempt count, not by
+an end-to-end deadline. Some ambiguous writes require manual investigation.
+Existing records that
+were confirmed on a previous run are not a current drift check. Saved-plan
+checkpoints cannot be applied through the historical rollback command; rollback
+preview remains available. Precondition reads and
+writes are not atomic: use a single executor and an external pipeline lock.
+Historical apply/run workflows remain available, but actual writes warn that
+they recalculate the plan. A scheduler can use `run` with `plan_file` and
+`checkpoint_file` instead. See the
+[evolution plan](fabric-sync-evolution-plan.md) for the remaining verification
+and reviewed-rollback work. This workflow remains **non-production only**.
+
+### Inspect an uncertain run
+
+```powershell
+pvw fabric sync check --plan-file .\plan.json --checkpoint-file .\run.json
+pvw fabric sync check --plan-file .\plan.json --checkpoint-file .\run.json --output json
+```
+
+`check` reads the saved plan, checkpoint and current Fabric state without
+writing to any of them or querying Purview. The plan is required because the
+checkpoint alone does not contain every reviewed target value. It reports
+recorded operations, unresolved intents and unattempted operations. Current
+observations may be `matches`, `different`, `candidate_found`, `not_observed`,
+`binding_unresolved`, `not_checked` or `read_error`. An unresolved creation
+found by name is only a candidate, even if it is the only one. A matching
+value cannot prove which actor changed it. `check` never resolves an intent,
+resumes a run or authorizes a replay. Observations can become stale as soon as
+they are read; stop the executor and use the pipeline lock before investigation.
+An actual `apply --plan-file ... --checkpoint-file ... --apply` can reconcile
+eligible intents on resume; `check` remains read-only. Reconciliation evidence
+alone does not authorize rollback of a change whose attribution is unproven.
+
+Exit codes are `0` when checked records match and no intent is unresolved,
+`1` on an error, `2` for recorded drift or an unresolved binding, and `3`
+when any write intent remains unresolved. Read errors take precedence over
+unresolved intents, which take precedence over drift.
+
+## Offline HTML transition report
+
+Generate a self-contained report from the existing JSON assessment. This step
+does not connect to Purview or Fabric and does not require authentication:
+
+```powershell
+pvw fabric sync assess --workspace-id <workspace-id> --report-file .\assessment.json
+pvw fabric sync report --input-file .\assessment.json --output-file .\transition.html
+```
+
+The report also accepts raw assessment JSON emitted by `assess --output json`,
+JSON apply/rollback reports, and saved executable plans from `assess --plan-file`.
+Saved-plan integrity is validated before rendering. Input and output paths must
+be distinct. Existing HTML reports are replaced atomically after validation.
+
+The HTML includes a summary, transition matrix, proposed before/after changes,
+matches, recorded non-portable metadata, manual actions and any supplied execution
+outcomes. It is searchable, printable and works offline, with light/dark themes.
+No PV2FAB code or proprietary report template is included.
+
+**Evidence limits:** counts describe only the supplied records, not a complete
+tenant inventory. Missing collections, permission preflight, native Purview
+transition eligibility and the provenance of post-write readback are not
+established by the HTML report. An `applied` result is not a verified migration. An empty action list does not
+certify production readiness. Review names, IDs and descriptions before sharing.
+
+A synthetic demonstration is available without any tenant access:
+
+```powershell
+pvw fabric sync report --input-file .\samples\json\fabric_sync\assessment_report_demo.json --output-file .\transition-demo.html
+```
+
+The example is marked **DEMONSTRATION - SYNTHETIC DATA**. It is not a real scan
+or migration result.
+
 ## Matching policy: how an asset is linked to a Fabric item
 
 ### Reviewed offline export to Fabric
@@ -234,6 +364,7 @@ resolve the mapping file or adjust `--overwrite`/`--truncate-descriptions`).
 | `pvw fabric sync capabilities` | Never (no client I/O at all) | — | `--status`, `--output` |
 | `pvw fabric sync roadmap` | Never (reads public Fabric GPS API) | — | `--status planned\|shipped`, `--output table\|json` |
 | `pvw fabric sync prepare` | Never (reads Fabric catalog) | — | `--snapshot-dir`, `--output-file`, `--workspace-id` |
+| `pvw fabric sync report` | Never (local files only) | HTML report | `--input-file`, `--output-file` |
 | `pvw fabric sync assess` | Never | — | `--purview-domain-id`, `--workspace-id`, `--mapping-file` or `--snapshot-dir` + `--decisions-file`, `--overwrite`, `--truncate-descriptions`, `--sync-classifications` (live source only), `--report-file`, `--csv-report-file`, `--output` |
 | `pvw fabric sync apply` | Only with `--apply` | Dry run | All of the above, plus `--checkpoint-file` (required), `--apply` |
 | `pvw fabric sync run --config <file>` | Only if `"apply": true` in the config | Dry run | `--config` (JSON file with the same keys as `apply`) |

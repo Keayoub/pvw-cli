@@ -36,8 +36,8 @@ The **Purview MCP Server** exposes Microsoft Purview data governance operations 
 - Perform search, browse, and autocomplete queries
 - Invoke any `pvw-cli` operation dynamically through the operation registry
 
-**Implementation:** `tools/PurviewMCPServer/server.py`
-**Config module:** `tools/PurviewMCPServer/config.py`
+**Implementation:** `tools/mcp/purview_mcp_server/server.py`
+**Config module:** `tools/mcp/purview_mcp_server/config.py`
 **Azure Functions host:** `tools/hosting/app/function_app.py`
 **Tools:** 37 curated operations across 8 categories + live operation registry
 **Protocol spec:** MCP v2025-03-26 (streamable-HTTP) / v2024-11-05 (SSE legacy)
@@ -79,7 +79,7 @@ The **Purview MCP Server** exposes Microsoft Purview data governance operations 
 When deployed on **Azure Functions**, the ASGI layer sits between the Functions host and FastMCP:
 
 ```
-VS Code --[POST /api/mcp]--> Azure Functions host (port 7073)
+VS Code --[POST /api/mcp]--> Azure Functions host (port 7079)
                                       |
                                 AsgiMiddleware
                                       |
@@ -105,7 +105,7 @@ VS Code --[POST /api/mcp]--> Azure Functions host (port 7073)
 
 ## Environment Variables
 
-Copy `tools/PurviewMCPServer/.env.example` to `.env` and fill in:
+Copy `tools/mcp/.env.example` to `.env` and fill in:
 
 ```bash
 # -- Required ------------------------------------------------------------------
@@ -198,7 +198,8 @@ Endpoint: `http://127.0.0.1:8000/sse`
 ```powershell
 # From repo root, with venv active
 $env:PURVIEW_ACCOUNT_NAME = "your-account"
-python tools/PurviewMCPServer/server.py
+Set-Location tools/mcp
+python -m purview_mcp_server.server
 ```
 
 ### Option B — Streamable-HTTP (standalone)
@@ -207,7 +208,8 @@ python tools/PurviewMCPServer/server.py
 $env:PURVIEW_ACCOUNT_NAME  = "your-account"
 $env:PURVIEW_MCP_TRANSPORT = "streamable-http"
 $env:PURVIEW_MCP_PORT      = "8000"
-python tools/PurviewMCPServer/server.py
+Set-Location tools/mcp
+python -m purview_mcp_server.server
 # MCP endpoint: http://127.0.0.1:8000/mcp
 ```
 
@@ -215,9 +217,9 @@ python tools/PurviewMCPServer/server.py
 
 ```powershell
 cd tools/hosting/app
-func start --port 7073
-# MCP endpoint: http://localhost:7073/api/mcp
-# Health check:  http://localhost:7073/api/health
+func start --port 7079
+# MCP endpoint: http://localhost:7079/api/mcp
+# Health check:  http://localhost:7079/api/health
 ```
 
 ---
@@ -233,21 +235,22 @@ The repository ships a ready-to-use `.vscode/mcp.json`:
   "servers": {
     "purview-mcp-server-stdio": {
       "command": "./.venv/Scripts/python",
-      "args": ["tools/PurviewMCPServer/server.py"],
+      "args": ["-m", "purview_mcp_server.server"],
+      "cwd": "${workspaceFolder}/tools/mcp",
       "env": {
         "PURVIEW_ACCOUNT_NAME": "your-account"
       }
     },
     "purview-mcp-server-http": {
       "type": "http",
-      "url": "http://localhost:7073/api/mcp"
+      "url": "http://localhost:7079/api/mcp"
     }
   }
 }
 ```
 
 - Use `purview-mcp-server-stdio` for local dev (no `func start` needed).
-- Use `purview-mcp-server-http` when `func start --port 7073` is running.
+- Use `purview-mcp-server-http` when `func start --port 7079` is running.
 
 **Steps:**
 1. Open the MCP panel (Copilot toolbar → MCP servers icon).
@@ -264,8 +267,8 @@ The repository ships a ready-to-use `.vscode/mcp.json`:
   "mcpServers": {
     "purview": {
       "command": "python",
-      "args": ["tools/PurviewMCPServer/server.py"],
-      "cwd": "C:/Dvlp/Projects/Purview/Purview_cli",
+      "args": ["-m", "purview_mcp_server.server"],
+      "cwd": "C:/Dvlp/Projects/Purview/Purview_cli/tools/mcp",
       "env": {
         "PURVIEW_ACCOUNT_NAME": "your-account",
         "AZURE_TENANT_ID": "your-tenant-guid"
@@ -284,8 +287,8 @@ The repository ships a ready-to-use `.vscode/mcp.json`:
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/Keayoub/pvw-cli.git#subdirectory=tools/PurviewMCPServer",
-        "pvw-mcp"
+        "git+https://github.com/Keayoub/pvw-cli.git#subdirectory=tools/mcp",
+        "purview-mcp"
       ],
       "env": {
         "PURVIEW_ACCOUNT_NAME": "your-account",
@@ -305,7 +308,8 @@ Open **Cursor → Settings → MCP** and add:
 ```json
 {
   "command": "python",
-  "args": ["tools/PurviewMCPServer/server.py"],
+  "args": ["-m", "purview_mcp_server.server"],
+  "cwd": "C:/Dvlp/Projects/Purview/Purview_cli/tools/mcp",
   "env": {
     "PURVIEW_ACCOUNT_NAME": "your-account"
   }
@@ -323,7 +327,8 @@ Stdio baseline (works everywhere):
   "mcpServers": {
     "purview": {
       "command": "python",
-      "args": ["tools/PurviewMCPServer/server.py"],
+      "args": ["-m", "purview_mcp_server.server"],
+      "cwd": "C:/Dvlp/Projects/Purview/Purview_cli/tools/mcp",
       "env": {
         "PURVIEW_ACCOUNT_NAME": "<account>",
         "AZURE_TENANT_ID": "<tenant>"
@@ -355,17 +360,17 @@ The `tools/hosting/app/` folder is an Azure Functions v2 Python app that wraps F
 
 ```powershell
 cd tools/hosting/app
-func start --port 7073
+func start --port 7079
 ```
 
 Registered endpoints:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET  http://localhost:7073/api/health` | Liveness probe — returns `{"status":"healthy"}` |
-| `POST http://localhost:7073/api/mcp` | MCP streamable-HTTP — tool calls |
-| `GET  http://localhost:7073/api/mcp` | MCP session initialisation |
-| `DELETE http://localhost:7073/api/mcp` | MCP session teardown |
+| `GET  http://localhost:7079/api/health` | Liveness probe — returns `{"status":"healthy"}` |
+| `POST http://localhost:7079/api/mcp` | MCP streamable-HTTP — tool calls |
+| `GET  http://localhost:7079/api/mcp` | MCP session initialisation |
+| `DELETE http://localhost:7079/api/mcp` | MCP session teardown |
 
 **Why `/api/mcp` and not `/mcp`?**
 Azure Functions v2 Python model automatically prefixes all `@app.route` entries with `/api/`. The `AsgiMiddleware` forwards the full request path (including `/api/`) to the FastMCP ASGI app, so the app must be mounted at `path="/api/mcp"` inside `function_app.py`. This differs from the self-hosted custom handler pattern described in the [Microsoft tutorial](https://learn.microsoft.com/en-us/azure/azure-functions/functions-mcp-tutorial), where the endpoint is at `/mcp` (no prefix).
@@ -627,7 +632,7 @@ I am getting a 403 from a Purview MCP write operation. Please:
 | `403 Forbidden` | Insufficient Purview role | Assign **Purview Data Curator** or **Data Reader** role |
 | `404 Not Found` | Wrong GUID or entity does not exist | Verify GUID with `search_entities` first |
 | `429 Too Many Requests` | Rate limited | Reduce `PURVIEW_BATCH_SIZE` or add delay between calls |
-| `No module named 'config'` | Editable install out of sync | Re-run `pip install -e tools/PurviewMCPServer` |
+| `No module named 'config'` | Editable install out of sync | Re-run `pip install -e tools/mcp` |
 | `404 on /api/mcp` | Path mismatch in func host | Confirm `function_app.py` mounts at `path="/api/mcp"` |
 | Tools missing after restart | Stale MCP cache in client | Fully restart MCP server and reconnect the client |
 | SSE not working in func host | Persistent connection incompatible with Functions | Switch to `streamable-http` or `stdio` |

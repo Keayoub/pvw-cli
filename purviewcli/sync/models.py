@@ -86,10 +86,13 @@ class OperationStatus(str, Enum):
     """The outcome of attempting to apply (or roll back) an operation."""
 
     APPLIED = "applied"
+    RECONCILED = "reconciled"
     SKIPPED_NO_CHANGE = "skipped_no_change"
     SKIPPED_DRY_RUN = "skipped_dry_run"
     FAILED = "failed"
     ROLLED_BACK = "rolled_back"
+    CONFLICT = "conflict"
+    INDETERMINATE = "indeterminate"
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +374,9 @@ class DomainPlan:
     fabric_domain_name: str
     fabric_domain_id: Optional[str] = None
     action: DomainAction = DomainAction.NO_CHANGE
-    workspace_assignments: List[WorkspaceDomainAssignmentPlan] = dataclasses.field(default_factory=list)
+    workspace_assignments: List[WorkspaceDomainAssignmentPlan] = dataclasses.field(
+        default_factory=list
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         return _to_dict(self)
@@ -431,6 +436,55 @@ class SyncPlan:
     def to_dict(self) -> Dict[str, Any]:
         return _to_dict(self)
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "SyncPlan":
+        """Read the existing assessment shape for reporting, never for execution."""
+        return cls(
+            run_id=data["run_id"],
+            generated_at=data["generated_at"],
+            matches=[
+                AssetMatch(
+                    **{
+                        **m,
+                        "outcome": MatchOutcome(m["outcome"]),
+                        "suggestions": [MatchSuggestion(**s) for s in m.get("suggestions", [])],
+                    }
+                )
+                for m in data.get("matches", [])
+            ],
+            item_plans=[
+                ItemPlan(
+                    **{
+                        **p,
+                        "decision": ItemDecision(p["decision"]),
+                        "changes": [FieldChange(**c) for c in p.get("changes", [])],
+                    }
+                )
+                for p in data.get("item_plans", [])
+            ],
+            domain_plans=[
+                DomainPlan(
+                    **{
+                        **p,
+                        "action": DomainAction(p["action"]),
+                        "workspace_assignments": [
+                            WorkspaceDomainAssignmentPlan(
+                                **{**a, "action": DomainAction(a["action"])}
+                            )
+                            for a in p.get("workspace_assignments", [])
+                        ],
+                    }
+                )
+                for p in data.get("domain_plans", [])
+            ],
+            tag_plans=[
+                ItemTagPlan(**{**p, "decision": TagDecision(p["decision"])})
+                for p in data.get("tag_plans", [])
+            ],
+            non_portable=NonPortableSummary(**data.get("non_portable", {})),
+            mapping_errors=data.get("mapping_errors", []),
+        )
+
 
 # ---------------------------------------------------------------------------
 # Execution (apply) models
@@ -478,9 +532,12 @@ class CheckpointRecord:
     before_state: Dict[str, Any] = dataclasses.field(default_factory=dict)
     after_state: Dict[str, Any] = dataclasses.field(default_factory=dict)
     purview_source_id: Optional[str] = None
+    extra: Dict[str, Any] = dataclasses.field(default_factory=dict, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
-        return _to_dict(self)
+        data = _to_dict(self)
+        data.update(data.pop("extra"))
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "CheckpointRecord":
@@ -494,6 +551,9 @@ class CheckpointRecord:
             before_state=data.get("before_state", {}),
             after_state=data.get("after_state", {}),
             purview_source_id=data.get("purview_source_id"),
+            extra={
+                k: v for k, v in data.items() if k not in {f.name for f in dataclasses.fields(cls)}
+            },
         )
 
 
@@ -505,20 +565,40 @@ class RunCheckpoint:
     created_at: str
     updated_at: str
     records: List[CheckpointRecord] = dataclasses.field(default_factory=list)
+    schema_version: Optional[int] = None
+    plan_binding: Optional[Dict[str, Any]] = None
+    intents: Dict[str, Any] = dataclasses.field(default_factory=dict)
+    extra: Dict[str, Any] = dataclasses.field(default_factory=dict, repr=False)
 
     def record_by_operation_id(self) -> Dict[str, CheckpointRecord]:
         return {r.operation_id: r for r in self.records}
 
     def to_dict(self) -> Dict[str, Any]:
-        return _to_dict(self)
+        data = _to_dict(self)
+        data["records"] = [record.to_dict() for record in self.records]
+        data.update(data.pop("extra"))
+        if self.schema_version is None:
+            for key in ("schema_version", "plan_binding", "intents"):
+                data.pop(key)
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RunCheckpoint":
+        if "schema_version" in data and (
+            type(data["schema_version"]) is not int or data["schema_version"] != 1
+        ):
+            raise ValueError("Unsupported checkpoint schema_version; no mutation is permitted")
         return cls(
             run_id=data["run_id"],
             created_at=data["created_at"],
             updated_at=data["updated_at"],
             records=[CheckpointRecord.from_dict(r) for r in data.get("records", [])],
+            schema_version=data.get("schema_version"),
+            plan_binding=data.get("plan_binding"),
+            intents=data.get("intents", {}),
+            extra={
+                k: v for k, v in data.items() if k not in {f.name for f in dataclasses.fields(cls)}
+            },
         )
 
 

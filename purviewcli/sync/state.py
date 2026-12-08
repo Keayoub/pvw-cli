@@ -18,6 +18,7 @@ import json
 import os
 import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -90,6 +91,24 @@ class CheckpointStore:
 
     def exists(self) -> bool:
         return os.path.isfile(self.path)
+
+    @contextmanager
+    def exclusive_writer(self):
+        """Serialize local writers; a stale lock requires explicit operator recovery."""
+        lock_path = os.path.abspath(self.path) + ".lock"
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as exc:
+            raise ValueError(
+                f"Checkpoint writer lock exists: {lock_path}. "
+                "Do not remove it until the owning run is stopped or confirmed inactive."
+            ) from exc
+        try:
+            os.close(fd)
+            yield
+        finally:
+            os.remove(lock_path)
 
     def load(self) -> Optional[RunCheckpoint]:
         """Load the checkpoint file, or return ``None`` if it does not exist yet."""

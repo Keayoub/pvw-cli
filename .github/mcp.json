@@ -1,18 +1,20 @@
 {
   "mcpServers": {
     "filesystem": {
-      "command": "builtin",
+      "type": "local",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2026.8.31", "."],
       "description": "File system operations for Purview CLI project"
     },
     "mslearn": {
-      "command": "node",
-      "args": ["--experimental-require-module", "https://learn.microsoft.com/api/mcp"],
+      "type": "http",
       "url": "https://learn.microsoft.com/api/mcp",
       "description": "Microsoft Learn documentation for Azure and Purview"
     },
     "markitdown": {
-      "command": "node",
-      "args": ["markitdown"],
+      "type": "local",
+      "command": "uvx",
+      "args": ["--from", "markitdown-mcp==0.0.1a4", "markitdown-mcp"],
       "description": "Convert documents to markdown for processing"
     }
   }

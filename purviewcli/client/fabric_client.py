@@ -23,8 +23,9 @@ Only the operations needed for the sync workflow are implemented:
 - Domain listing, creation, update
 - Domain workspace assignment / unassignment / listing
 
-All requests are retried with exponential backoff for transient failures
-and honor the ``Retry-After`` header on HTTP 429 responses. Authentication
+Read requests are retried with exponential backoff for transient failures
+and honor the ``Retry-After`` header on HTTP 429 responses. Mutating requests
+are not automatically retried after transport errors. Authentication
 failures, authorization failures, and API errors are raised as exceptions
 rather than being silently swallowed or converted into "success" shaped
 dictionaries, so calling code (and tests) can rely on exceptions for control
@@ -33,10 +34,13 @@ flow.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import subprocess
+import time
+import uuid
 from typing import Any, Dict, Iterator, List, Optional
 
 import requests
@@ -114,6 +118,23 @@ class FabricApiError(Exception):
 _UNSET = object()
 
 
+class _FabricHTTPAdapter(HTTPAdapter):
+    """Keep urllib3's connection retries away from potentially mutating methods."""
+
+    def __init__(self, retry_strategy: Retry):
+        super().__init__(max_retries=retry_strategy)
+        self._write_adapter = HTTPAdapter(max_retries=Retry(total=0))
+
+    def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        if request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
+            return self._write_adapter.send(request, **kwargs)
+        return super().send(request, **kwargs)
+
+    def close(self) -> None:
+        self._write_adapter.close()
+        super().close()
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -136,8 +157,12 @@ class FabricConfig:
         base_url: Optional[str] = None,
         auth_scope: Optional[str] = None,
     ):
-        self.base_url = (base_url or os.environ.get("FABRIC_API_BASE_URL") or self.DEFAULT_BASE_URL).rstrip("/")
-        self.auth_scope = auth_scope or os.environ.get("FABRIC_AUTH_SCOPE") or self.DEFAULT_AUTH_SCOPE
+        self.base_url = (
+            base_url or os.environ.get("FABRIC_API_BASE_URL") or self.DEFAULT_BASE_URL
+        ).rstrip("/")
+        self.auth_scope = (
+            auth_scope or os.environ.get("FABRIC_AUTH_SCOPE") or self.DEFAULT_AUTH_SCOPE
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +182,15 @@ class _FabricCliCredential:
         for az_cmd in ("az", "az.cmd"):
             try:
                 result = subprocess.run(
-                    [az_cmd, "account", "get-access-token", "--resource", resource, "--output", "json"],
+                    [
+                        az_cmd,
+                        "account",
+                        "get-access-token",
+                        "--resource",
+                        resource,
+                        "--output",
+                        "json",
+                    ],
                     capture_output=True,
                     text=True,
                     check=False,
@@ -195,7 +228,9 @@ class _FabricCliCredential:
                 dt = datetime.strptime(expires_on_str.split(".")[0], "%Y-%m-%d %H:%M:%S")
                 expires_on = int(dt.timestamp())
             except Exception as exc:
-                raise FabricCliAuthenticationError(f"Failed to parse token expiration: {expires_on_str}") from exc
+                raise FabricCliAuthenticationError(
+                    f"Failed to parse token expiration: {expires_on_str}"
+                ) from exc
 
         return AccessToken(token=token_data["accessToken"], expires_on=expires_on)
 
@@ -218,6 +253,8 @@ class FabricClient:
         self.config = config or FabricConfig()
         self._token: Optional[str] = None
         self._credential = None
+        self._bound_tenant_id: Optional[str] = None
+        self._request_deadline: Optional[float] = None
         self._session = self._create_session()
 
     # -- session / auth -----------------------------------------------------
@@ -228,15 +265,10 @@ class FabricClient:
             total=5,
             backoff_factor=1,
             status_forcelist=[429, 500, 502, 503, 504],
-            # POST/PATCH are intentionally excluded: they are used for
-            # non-idempotent Fabric mutations (create domain/tag, apply item
-            # changes), and retrying them on a transient 5xx could double-
-            # apply a write if the original request actually succeeded
-            # server-side before the error was returned.
-            allowed_methods=["HEAD", "GET", "PUT", "DELETE", "OPTIONS", "TRACE"],
+            allowed_methods=["HEAD", "GET", "OPTIONS", "TRACE"],
             respect_retry_after_header=True,
         )
-        adapter = HTTPAdapter(max_retries=retry_strategy)
+        adapter = _FabricHTTPAdapter(retry_strategy)
         session.mount("https://", adapter)
         session.mount("http://", adapter)
         return session
@@ -291,6 +323,14 @@ class FabricClient:
 
     # -- low-level request ----------------------------------------------------
 
+    def set_request_deadline(self, deadline: Optional[float]) -> None:
+        """Bound subsequent HTTP calls to an execution deadline.
+
+        ``deadline`` uses :func:`time.monotonic` units and is intentionally
+        separate from the per-request transport timeout.
+        """
+        self._request_deadline = deadline
+
     def _request(
         self,
         method: str,
@@ -305,6 +345,10 @@ class FabricClient:
         Raises :class:`FabricApiError` for non-2xx responses.
         """
         token = self._get_token()
+        if self._bound_tenant_id is not None and self.get_tenant_id() != self._bound_tenant_id:
+            raise FabricAuthenticationError(
+                "Refusing request: authenticated tenant changed after plan binding"
+            )
         url = f"{self.config.base_url}{path}"
         headers = {
             "Authorization": f"Bearer {token}",
@@ -316,6 +360,16 @@ class FabricClient:
         if debug:
             logger.debug("Fabric request: %s %s params=%s", method, url, params)
 
+        request_timeout = 60.0
+        if self._request_deadline is not None:
+            remaining = self._request_deadline - time.monotonic()
+            if remaining <= 0:
+                raise FabricApiError(
+                    "Fabric execution time limit reached before the request was sent",
+                    is_retriable=False,
+                )
+            request_timeout = min(request_timeout, remaining)
+
         try:
             response = self._session.request(
                 method=method.upper(),
@@ -323,17 +377,25 @@ class FabricClient:
                 headers=headers,
                 params=params,
                 json=json_body,
-                timeout=60,
+                timeout=request_timeout,
+                allow_redirects=method.upper() in ("GET", "HEAD", "OPTIONS", "TRACE"),
             )
         except requests.exceptions.Timeout as exc:
-            raise FabricApiError("Fabric API request timed out after 60 seconds", is_retriable=True) from exc
+            raise FabricApiError(
+                f"Fabric API request timed out after {request_timeout:.3g} seconds",
+                is_retriable=True,
+            ) from exc
         except requests.exceptions.ConnectionError as exc:
-            raise FabricApiError(f"Failed to connect to {self.config.base_url}", is_retriable=True) from exc
+            raise FabricApiError(
+                f"Failed to connect to {self.config.base_url}", is_retriable=True
+            ) from exc
 
         if response.status_code == 401 and not _retried_after_401:
             # Token may have expired mid-run; force a fresh token and retry once.
             self._token = None
-            return self._request(method, path, params=params, json_body=json_body, _retried_after_401=True)
+            return self._request(
+                method, path, params=params, json_body=json_body, _retried_after_401=True
+            )
 
         if 200 <= response.status_code < 300:
             if not response.content or not response.content.strip():
@@ -373,6 +435,25 @@ class FabricClient:
             raw=raw,
         )
 
+    def get_tenant_id(self) -> str:
+        """Bind to the token actually used by this client's existing authentication.
+
+        Decoding a claim is not signature validation or organizational approval.
+        The access token is obtained through the credential flow, never a plan.
+        """
+        try:
+            part = self._get_token().split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+            return str(uuid.UUID(claims["tid"]))
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise FabricAuthenticationError("Fabric token has no valid tenant GUID") from exc
+
+    def bind_tenant(self, tenant_id: str) -> None:
+        """Guard every subsequent request, including authentication refresh."""
+        if self.get_tenant_id() != tenant_id:
+            raise FabricAuthenticationError("Authenticated tenant differs from the reviewed plan")
+        self._bound_tenant_id = tenant_id
+
     # -- Catalog search (discovery) ------------------------------------------
 
     def search_catalog_page(
@@ -406,7 +487,10 @@ class FabricClient:
         continuation_token: Optional[str] = None
         while True:
             page = self.search_catalog_page(
-                search=search, filter=filter, page_size=page_size, continuation_token=continuation_token
+                search=search,
+                filter=filter,
+                page_size=page_size,
+                continuation_token=continuation_token,
             )
             for entry in page.get("value", []) or []:
                 yield entry
@@ -439,7 +523,9 @@ class FabricClient:
             body["description"] = description
         if not body:
             raise ValueError("update_item requires at least one of display_name or description")
-        result = self._request("PATCH", f"/workspaces/{workspace_id}/items/{item_id}", json_body=body)
+        result = self._request(
+            "PATCH", f"/workspaces/{workspace_id}/items/{item_id}", json_body=body
+        )
         return result or {}
 
     # -- Tags -------------------------------------------------------------------
@@ -543,7 +629,9 @@ class FabricClient:
         continuation_token: Optional[str] = None
         while True:
             params = {"continuationToken": continuation_token} if continuation_token else None
-            page = self._request("GET", f"/admin/domains/{domain_id}/workspaces", params=params) or {}
+            page = (
+                self._request("GET", f"/admin/domains/{domain_id}/workspaces", params=params) or {}
+            )
             workspaces.extend(page.get("value", []) or [])
             continuation_token = page.get("continuationToken")
             if not continuation_token:

@@ -60,7 +60,6 @@ Purview response shapes verified live against a real tenant (2026-09-18):
       ``docs/fabric-sync-feature-parity.md``.
 """
 
-
 from __future__ import annotations
 
 import json
@@ -79,13 +78,12 @@ from .models import (
     FabricDomain,
     FabricItemState,
     FabricTag,
-    SyncMapping,
-    SyncPlan,
     PurviewAsset,
     PurviewDomain,
     PurviewGovernanceObject,
     RollbackResult,
-    RunCheckpoint,
+    SyncMapping,
+    SyncPlan,
     SyncRunResult,
 )
 from .purview_to_fabric import (
@@ -101,7 +99,7 @@ from .purview_to_fabric import (
     resolve_matches,
     validate_mapping_targets_are_unambiguous,
 )
-from .state import CheckpointStore, new_run_id
+from .state import CheckpointStore
 
 logger = logging.getLogger(__name__)
 
@@ -161,9 +159,15 @@ def normalize_purview_assets(raw_assets: Sequence[Dict[str, Any]]) -> List[Purvi
     """
     assets = []
     for raw in raw_assets:
-        owners = [
-            c.get("id", "") for c in (raw.get("contacts", {}).get("owner", []) or []) if isinstance(c, dict)
-        ] if isinstance(raw.get("contacts"), dict) else []
+        owners = (
+            [
+                c.get("id", "")
+                for c in (raw.get("contacts", {}).get("owner", []) or [])
+                if isinstance(c, dict)
+            ]
+            if isinstance(raw.get("contacts"), dict)
+            else []
+        )
         assets.append(
             PurviewAsset(
                 id=raw.get("id", ""),
@@ -192,7 +196,10 @@ def normalize_governance_objects(
     for raw in raw_terms:
         objects.append(
             PurviewGovernanceObject(
-                id=raw.get("id", ""), name=raw.get("name", ""), object_type="term", domain_id=raw.get("domainId")
+                id=raw.get("id", ""),
+                name=raw.get("name", ""),
+                object_type="term",
+                domain_id=raw.get("domainId"),
             )
         )
     for raw in raw_data_products:
@@ -207,7 +214,10 @@ def normalize_governance_objects(
     for raw in raw_cdes:
         objects.append(
             PurviewGovernanceObject(
-                id=raw.get("id", ""), name=raw.get("name", ""), object_type="cde", domain_id=raw.get("domainId")
+                id=raw.get("id", ""),
+                name=raw.get("name", ""),
+                object_type="cde",
+                domain_id=raw.get("domainId"),
             )
         )
     return objects
@@ -258,7 +268,9 @@ def fetch_entity_metadata(entity_client: Any, type_name: str, qualified_name: st
 
     entity = response.get("entity", {}) if isinstance(response, dict) else {}
     classification_names = [
-        c.get("typeName", "") for c in (entity.get("classifications", []) or []) if c.get("typeName")
+        c.get("typeName", "")
+        for c in (entity.get("classifications", []) or [])
+        if c.get("typeName")
     ]
     label_names = list(entity.get("labels", []) or [])
     return classification_names, label_names
@@ -279,14 +291,20 @@ def enrich_assets_with_entity_metadata(
 
     enriched: List[PurviewAsset] = []
     for asset in assets:
-        qualified_name = asset.source.get("qualifiedName") if isinstance(asset.source, dict) else None
+        qualified_name = (
+            asset.source.get("qualifiedName") if isinstance(asset.source, dict) else None
+        )
         type_name = resolve_entity_type_name(asset.type)
         if qualified_name and type_name:
-            classification_names, label_names = fetch_entity_metadata(entity_client, type_name, qualified_name)
+            classification_names, label_names = fetch_entity_metadata(
+                entity_client, type_name, qualified_name
+            )
         else:
             classification_names, label_names = [], []
         enriched.append(
-            _dataclasses.replace(asset, classification_names=classification_names, label_names=label_names)
+            _dataclasses.replace(
+                asset, classification_names=classification_names, label_names=label_names
+            )
         )
     return enriched
 
@@ -367,7 +385,8 @@ def normalize_catalog_entries(raw_entries: Sequence[Dict[str, Any]]) -> List[Fab
                 display_name=raw.get("displayName", ""),
                 description=raw.get("description"),
                 workspace_id=raw.get("workspaceId") or workspace.get("id", ""),
-                workspace_display_name=raw.get("workspaceDisplayName") or workspace.get("displayName", ""),
+                workspace_display_name=raw.get("workspaceDisplayName")
+                or workspace.get("displayName", ""),
             )
         )
     return entries
@@ -387,7 +406,9 @@ def normalize_fabric_domains(raw_domains: Sequence[Dict[str, Any]]) -> List[Fabr
     return domains
 
 
-def fetch_fabric_catalog(fabric_client: Any, workspace_ids: Sequence[str] = ()) -> List[FabricCatalogEntry]:
+def fetch_fabric_catalog(
+    fabric_client: Any, workspace_ids: Sequence[str] = ()
+) -> List[FabricCatalogEntry]:
     """Retrieve the full OneLake catalog, optionally scoped to given workspaces."""
     raw_entries = list(fabric_client.iter_catalog_entries())
     entries = normalize_catalog_entries(raw_entries)
@@ -402,7 +423,9 @@ def fetch_fabric_item_state(fabric_client: Any, workspace_id: str, item_id: str)
     return normalize_fabric_item_state(raw, workspace_id, item_id)
 
 
-def normalize_fabric_item_state(raw: Dict[str, Any], workspace_id: str, item_id: str) -> FabricItemState:
+def normalize_fabric_item_state(
+    raw: Dict[str, Any], workspace_id: str, item_id: str
+) -> FabricItemState:
     """Normalize a previously fetched item without reading Fabric again."""
     raw_tags = raw.get("tags", []) or []
     tags = [FabricTag(id=t.get("id", ""), display_name=t.get("displayName", "")) for t in raw_tags]
@@ -476,7 +499,9 @@ def build_sync_plan(
 
     item_plans = []
     tag_plans = []
-    governance_by_id: Dict[str, PurviewGovernanceObject] = {obj.id: obj for obj in governance_objects}
+    governance_by_id: Dict[str, PurviewGovernanceObject] = {
+        obj.id: obj for obj in governance_objects
+    }
 
     for match in matches:
         if not match.is_writable():
@@ -490,17 +515,29 @@ def build_sync_plan(
                 raise ValueError(f"No verified Fabric item state for {key[0]}/{key[1]}")
             current_state = verified_item_states[key]
         else:
-            current_state = fetch_fabric_item_state(fabric_client, match.workspace_id, match.item_id)
+            current_state = fetch_fabric_item_state(
+                fabric_client, match.workspace_id, match.item_id
+            )
         item_plans.append(
-            plan_item_metadata(asset, match, current_state, overwrite=overwrite, truncate_descriptions=truncate_descriptions)
+            plan_item_metadata(
+                asset,
+                match,
+                current_state,
+                overwrite=overwrite,
+                truncate_descriptions=truncate_descriptions,
+            )
         )
         asset_object_ids = asset.term_ids + asset.data_product_ids + asset.cde_ids
-        relevant_objects = [governance_by_id[oid] for oid in asset_object_ids if oid in governance_by_id]
+        relevant_objects = [
+            governance_by_id[oid] for oid in asset_object_ids if oid in governance_by_id
+        ]
         desired_tags = plan_governance_tag_names(relevant_objects)
         if sync_classifications:
             desired_tags = list(dict.fromkeys(desired_tags + plan_asset_metadata_tag_names(asset)))
         if desired_tags:
-            tag_plans.append(plan_item_tags(match.workspace_id, match.item_id, current_state, desired_tags))
+            tag_plans.append(
+                plan_item_tags(match.workspace_id, match.item_id, current_state, desired_tags)
+            )
 
     fabric_domains_by_name = index_fabric_domains_by_name(fabric_domains)
     # An empty --workspace-id scope is documented as "default: all workspaces",
@@ -512,7 +549,9 @@ def build_sync_plan(
         else sorted({entry.workspace_id for entry in catalog_entries if entry.workspace_id})
     )
     domain_plans = [
-        plan_domain(domain, domain_target_workspace_ids, fabric_domains_by_name, workspace_current_domain)
+        plan_domain(
+            domain, domain_target_workspace_ids, fabric_domains_by_name, workspace_current_domain
+        )
         for domain in purview_domains
     ]
 
@@ -547,10 +586,13 @@ def sync_plan(
     checkpoint_store: CheckpointStore,
     run_id: str,
     dry_run: bool = True,
+    timeout_seconds=None,
 ) -> SyncRunResult:
     """Build operations for a plan and apply them, resolving tag names to IDs first."""
     desired_tag_names = sorted({tag for tp in plan.tag_plans for tag in tp.tags_to_apply})
-    existing_tags_by_name = resolve_tag_names_to_ids(fabric_client, desired_tag_names) if not dry_run else {}
+    existing_tags_by_name = (
+        resolve_tag_names_to_ids(fabric_client, desired_tag_names) if not dry_run else {}
+    )
 
     operations = build_planned_operations(
         plan.item_plans,
@@ -561,6 +603,10 @@ def sync_plan(
     )
 
     checkpoint = checkpoint_store.load_or_create(run_id)
+    if checkpoint.plan_binding is not None:
+        raise ValueError(
+            "Plan-bound checkpoint requires apply --plan-file; legacy replanning is refused"
+        )
     return apply_operations(
         fabric_client,
         operations,
@@ -569,6 +615,7 @@ def sync_plan(
         dry_run=dry_run,
         existing_tag_ids_by_name=existing_tags_by_name,
         domain_plans=plan.domain_plans,
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -581,6 +628,11 @@ def rollback_run(
     checkpoint = checkpoint_store.load()
     if checkpoint is None:
         return RollbackResult(run_id="", dry_run=dry_run, results=[])
+    if checkpoint.plan_binding is not None and not dry_run:
+        raise ValueError(
+            "Plan-bound checkpoint requires a reviewed, verified rollback workflow "
+            "(not implemented); automatic legacy rollback is refused"
+        )
     reverse_operations = build_rollback_operations(checkpoint)
     result = apply_rollback(fabric_client, reverse_operations, dry_run=dry_run)
     result.run_id = checkpoint.run_id

@@ -21,6 +21,7 @@ Design notes:
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence
 
@@ -241,6 +242,7 @@ def apply_operations(
     dry_run: bool = True,
     existing_tag_ids_by_name: Optional[Dict[str, str]] = None,
     domain_plans: Sequence[DomainPlan] = (),
+    timeout_seconds=None,
 ) -> SyncRunResult:
     """Apply planned operations in order, checkpointing each success immediately.
 
@@ -259,6 +261,11 @@ def apply_operations(
     would fail with "no resolved Fabric domain id".
     """
     results: List[OperationResult] = []
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be greater than zero")
+    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+    if hasattr(client, "set_request_deadline"):
+        client.set_request_deadline(deadline)
     resolved_domain_ids: Dict[str, str] = {
         domain_plan.purview_domain_id: domain_plan.fabric_domain_id
         for domain_plan in domain_plans
@@ -268,7 +275,20 @@ def apply_operations(
         _normalize_tag_key(name): tag_id for name, tag_id in (existing_tag_ids_by_name or {}).items()
     }
 
+    timed_out = False
     for operation in operations:
+        if not dry_run and (timed_out or (deadline is not None and time.monotonic() >= deadline)):
+            timed_out = True
+            results.append(
+                OperationResult(
+                    operation_id=operation.operation_id,
+                    operation_type=operation.operation_type,
+                    status=OperationStatus.INDETERMINATE,
+                    message="Execution time limit reached before this operation; no write attempted",
+                    target=operation.target,
+                )
+            )
+            continue
         if CheckpointStore.has_applied(checkpoint, operation.operation_id, operation.fingerprint):
             results.append(
                 OperationResult(
@@ -318,6 +338,8 @@ def apply_operations(
             )
         )
 
+    if hasattr(client, "set_request_deadline"):
+        client.set_request_deadline(None)
     return SyncRunResult(run_id=checkpoint.run_id, dry_run=dry_run, results=results)
 
 
