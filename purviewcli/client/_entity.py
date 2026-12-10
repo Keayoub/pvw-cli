@@ -795,7 +795,6 @@ Use Cases:
             self.params["collectionId"] = args["--collectionId"]
         self.payload = get_json(args, "--payloadFile")
 
-    @decorator
     def entityCreateBulk(self, args):
         """
 Create a new entity.
