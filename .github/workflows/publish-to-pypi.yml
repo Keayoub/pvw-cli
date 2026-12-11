@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'  # Trigger on version tags like v1.7.1
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish for pvw-cli (for example v1.15.13)'
+        required: true
+        type: string
 
 jobs:
   publish:
@@ -15,6 +21,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,6 +42,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
 
   publish-mcp-server:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       id-token: write  # REQUIRED for OIDC
