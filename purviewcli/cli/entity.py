@@ -2976,6 +2976,9 @@ def bulk_update_csv(
        - REQUIRED columns: typeName, qualifiedName
        - Optional columns: description, displayName, etc.
        - Attributes will be mapped from column headers
+
+    Empty cells are ignored. Use __EMPTY__ as the entire attribute value to
+    send an empty string explicitly (for example, to clear description).
     
     NOTE: GUID-based updates REQUIRE both 'guid' and 'typeName' to avoid per-item API calls.
           Not providing typeName will result in "Type ENTITY with name null does not exist" error.
@@ -3125,7 +3128,10 @@ def bulk_update_csv(
         def _call_bulk_with_retry(args, batch_label):
             return _call_with_retry(entity_client.entityCreateBulk, args, batch_label)
 
-        from purviewcli.client._entity import parse_classification_names
+        from purviewcli.client._entity import (
+            decode_csv_empty_attributes,
+            parse_classification_names,
+        )
 
         # Determine mode:
         # - If CSV has 'guid' and 'typeName' -> build guid-based payloads (preferred for partial attribute updates)
@@ -3144,6 +3150,11 @@ def bulk_update_csv(
         classification_columns = [
             col for col in classification_col_candidates if col in df.columns
         ]
+
+        non_attribute_columns = {
+            "guid", "typeName", "qualifiedName", "QualifiedName", "attrName"
+        } | set(classification_columns)
+        attribute_columns = set(df.columns) - non_attribute_columns
         
         if debug:
             console.print(f"[cyan][DEBUG] has_type_qn: {has_type_qn}[/cyan]")
@@ -3210,11 +3221,12 @@ def bulk_update_csv(
                         continue
 
                     entity["typeName"] = type_name
+                    attribute_values = decode_csv_empty_attributes(r, attribute_columns)
                     attributes: dict[str, str] = {}
 
                     if has_attr_name_value:
                         attr_name = r.get("attrName")
-                        attr_value = r.get("attrValue")
+                        attr_value = attribute_values.get("attrValue")
                         if pd.notna(attr_name) and str(attr_name).strip() and pd.notna(attr_value):
                             attributes[str(attr_name).strip()] = str(attr_value)
                     else:
@@ -3232,10 +3244,12 @@ def bulk_update_csv(
                         } | set(classification_columns)
 
                         for csv_col, purview_attr in column_mapping.items():
-                            if csv_col in r and pd.notnull(r.get(csv_col)):
-                                attributes[purview_attr] = str(r.get(csv_col))
+                            if csv_col in attribute_values and pd.notnull(
+                                attribute_values.get(csv_col)
+                            ):
+                                attributes[purview_attr] = str(attribute_values.get(csv_col))
 
-                        for k, v in r.items():
+                        for k, v in attribute_values.items():
                             if k in skip_columns or k in column_mapping:
                                 continue
                             if pd.notnull(v):
@@ -3367,7 +3381,12 @@ def bulk_update_csv(
                 # Map flat rows to Purview entity objects using helper
                 from purviewcli.client._entity import map_flat_entity_to_purview_entity
 
-                entities = [map_flat_entity_to_purview_entity(row, debug=debug) for _, row in batch.iterrows()]
+                entities = [
+                    map_flat_entity_to_purview_entity(
+                        decode_csv_empty_attributes(row, attribute_columns), debug=debug
+                    )
+                    for _, row in batch.iterrows()
+                ]
                 
                 if debug:
                     console.print(f"[cyan][DEBUG] Batch {i//batch_size+1} entities: {json.dumps(entities, indent=2, default=str)}[/cyan]")

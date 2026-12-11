@@ -61,6 +61,18 @@ def parse_classification_names(classification_value):
     return [v for v in raw_items if v]
 
 
+def decode_csv_empty_attributes(row, attribute_columns):
+    """Decode explicit empty values without changing the source row used for retries."""
+    return {
+        key: (
+            ""
+            if key in attribute_columns and isinstance(value, str) and value == "__EMPTY__"
+            else value
+        )
+        for key, value in row.items()
+    }
+
+
 def map_flat_entity_to_purview_entity(row, debug=False):
     """Map a flat row (pandas Series or dict) into a Purview entity dict.
 

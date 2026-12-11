@@ -111,3 +111,28 @@ pvw entity bulk-update-csv \
 - When a row contains `guid`, `bulk-update-csv` uses the GUID update path. When `qualifiedName` is provided, it is included in attributes and classification headers to fulfill mandatory type constraints.
 - Use `--error-csv` to capture failed rows for reprocessing.
 - Use `--dry-run` to preview batch behavior without changing Purview.
+
+### Clear a description explicitly
+
+In `bulk-update-csv`, use the exact marker `__EMPTY__` to send an empty string
+for an attribute such as `description` or `userDescription`:
+
+```csv
+typeName,guid,description
+DataSet,550e8400-e29b-41d4-a716-446655440001,__EMPTY__
+```
+
+```powershell
+pvw entity bulk-update-csv --csv-file .\update.csv
+```
+
+- A blank cell or `""` is ignored: the existing attribute is not changed.
+- `__EMPTY__` or `"__EMPTY__"` sends `""` in the JSON payload.
+- Matching is exact and case-sensitive. Spaces around the marker or a marker
+  embedded in other text are preserved as literal text.
+- The marker works with GUID-based and qualified-name-based updates. It also
+  works in `attrValue` for GUID-based `attrName`/`attrValue` rows.
+- Failed rows written with `--error-csv` keep the marker so retries still clear the attribute.
+- Identifiers (`guid`, `typeName`, `qualifiedName`), attribute names, and
+  classification columns are not converted. This marker does not remove classifications.
+- This behavior does not apply to `bulk-create-csv`.

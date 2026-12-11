@@ -79,6 +79,110 @@ def test_bulk_update_csv_sends_one_request_per_description_batch():
     ]
 
 
+@pytest.mark.parametrize(
+    ("identifier", "description_column"),
+    [("guid", "description"), ("guid", "Description"), ("qualifiedName", "description")],
+)
+def test_bulk_update_csv_empty_marker_clears_attributes_but_not_blank_cells(
+    tmp_path, identifier, description_column
+):
+    csv_file = tmp_path / "update.csv"
+    csv_file.write_text(
+        f"typeName,{identifier},{description_column},userDescription,displayName\n"
+        "DataSet,item-1,__EMPTY__,__EMPTY__,Keep name\n"
+        'DataSet,item-2,"__EMPTY__",Keep user description,Keep name\n'
+        "DataSet,item-3,,Keep user description,Keep name\n"
+        'DataSet,item-4,"",Keep user description,Keep name\n'
+        "DataSet,item-5,Prefix __EMPTY__ suffix,Keep user description,Keep name\n"
+        "DataSet,item-6, __EMPTY__ ,Keep user description,Keep name\n",
+        encoding="utf-8",
+    )
+
+    with patch(
+        "purviewcli.client.endpoint.get_data", return_value={"mutatedEntities": {}}
+    ) as dispatch:
+        result = CliRunner().invoke(
+            main,
+            ("entity", "bulk-update-csv", "--csv-file", str(csv_file)),
+            catch_exceptions=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    dispatch.assert_called_once()
+    entities = dispatch.call_args.args[0]["payload"]["entities"]
+    expected_descriptions = ["", "", None, None, "Prefix __EMPTY__ suffix", " __EMPTY__ "]
+    for index, (entity, description) in enumerate(zip(entities, expected_descriptions), start=1):
+        expected_attributes = {
+            "userDescription": "" if index == 1 else "Keep user description",
+            "displayName": "Keep name",
+        }
+        if description is not None:
+            expected_attributes["description"] = description
+        if identifier == "qualifiedName":
+            expected_attributes["qualifiedName"] = f"item-{index}"
+        else:
+            assert entity["guid"] == f"item-{index}"
+        assert entity["attributes"] == expected_attributes
+    assert len(entities) == len(expected_descriptions)
+
+
+def test_bulk_update_csv_empty_marker_in_attr_value(tmp_path):
+    csv_file = tmp_path / "update.csv"
+    csv_file.write_text(
+        "typeName,guid,attrName,attrValue\n"
+        "DataSet,item-1,description,__EMPTY__\n"
+        "DataSet,item-2,userDescription,__EMPTY__\n"
+        "DataSet,item-3,description,Keep description\n",
+        encoding="utf-8",
+    )
+
+    with patch(
+        "purviewcli.client.endpoint.get_data", return_value={"mutatedEntities": {}}
+    ) as dispatch:
+        result = CliRunner().invoke(
+            main,
+            ("entity", "bulk-update-csv", "--csv-file", str(csv_file)),
+            catch_exceptions=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    dispatch.assert_called_once()
+    entities = dispatch.call_args.args[0]["payload"]["entities"]
+    assert [entity["attributes"] for entity in entities] == [
+        {"description": ""},
+        {"userDescription": ""},
+        {"description": "Keep description"},
+    ]
+
+
+@pytest.mark.parametrize("identifier", ["guid", "qualifiedName"])
+def test_bulk_update_csv_preserves_empty_marker_in_error_csv_for_retry(tmp_path, identifier):
+    csv_file = tmp_path / "update.csv"
+    csv_content = f"typeName,{identifier},description\nDataSet,item-1,__EMPTY__\n"
+    csv_file.write_text(csv_content, encoding="utf-8")
+    error_csv = tmp_path / "failed.csv"
+
+    with patch(
+        "purviewcli.client.endpoint.get_data",
+        return_value={"status": "error", "message": "Request failed"},
+    ):
+        result = CliRunner().invoke(
+            main,
+            (
+                "entity",
+                "bulk-update-csv",
+                "--csv-file",
+                str(csv_file),
+                "--error-csv",
+                str(error_csv),
+            ),
+            catch_exceptions=False,
+        )
+
+    assert result.exit_code == 0, result.output
+    assert error_csv.read_text(encoding="utf-8") == csv_content
+
+
 def test_bulk_update_csv_prefers_guid_and_maps_classification():
     csv_content = (
         "typeName,guid,qualifiedName,name,userDescription,classification\n"
