@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "pvw-cli>=1.15.12",
+    "pvw-cli>=1.15.13",
     "fastmcp>=2.0.0",
     "mcp>=1.17.0,<2.0.0",
     "pydantic>=2.5.0,<3.0.0",
